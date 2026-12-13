@@ -8,6 +8,7 @@
   <link rel="icon" href="/favicon-16.png" type="image/png" sizes="16x16">
   <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32">
   <script src="/theme.js"></script>
+  <script src="/login.js" defer></script>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -15,8 +16,12 @@
     <form class="studio login-card" method="post">
       <h1 class="brand"><img class="brand-mark" src="/logo.png" width="36" height="36" alt="">拾声</h1>
       <label for="site-password">访问密码</label>
-      <input id="site-password" name="password" type="password" autocomplete="current-password" required>
+      <div class="password-field">
+        <input id="site-password" placeholder="请输入访问密码" autofocus name="password" type="password" autocomplete="current-password" required>
+        <button id="toggle-password" type="button" aria-controls="site-password" hidden>显示密码</button>
+      </div>
       <!-- login-error -->
+      <label class="remember"><input type="checkbox" name="remember">在此设备上保持登录 90 天</label>
       <button class="primary" type="submit">登录</button>
     </form>
   </main>

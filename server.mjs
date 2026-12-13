@@ -17,7 +17,7 @@ const openaiModel = process.env.OPENAI_TTS_MODEL?.trim() || 'gpt-4o-mini-tts';
 const publicOrigin = process.env.VOICE_PUBLIC_ORIGIN?.trim();
 const voicePassword = process.env.VOICE_PASSWORD?.trim();
 const tunnelPassword = process.env.OPENAI_TTS_TUNNEL_PASSWORD?.trim() || voicePassword;
-const passwordAccess = voicePassword ? createPasswordAccess(voicePassword) : null;
+const passwordAccess = voicePassword ? createPasswordAccess(voicePassword, process.env.VOICE_SESSION_DB || undefined) : null;
 const elevenlabsKey = process.env.ELEVENLABS_API_KEY?.trim();
 const elevenlabsCustomVoice = process.env.ELEVENLABS_VOICE_ID?.trim();
 const elevenlabsMandarinVoice = process.env.ELEVENLABS_MANDARIN_VOICE_ID?.trim();
@@ -146,6 +146,7 @@ const files = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/login.js', ['login.js', 'text/javascript; charset=utf-8']],
   ['/theme.js', ['theme.js', 'text/javascript; charset=utf-8']],
   ['/favicon.ico', ['favicon.ico', 'image/x-icon']],
   ['/favicon-16.png', ['favicon-16.png', 'image/png']],
@@ -230,7 +231,8 @@ async function login(request, response, search, secure) {
   const body = await readBody(request);
   if (body === null) return fail(response, 413, '请求内容过大。');
 
-  const result = passwordAccess.checkPassword(new URLSearchParams(body).get('password'));
+  const form = new URLSearchParams(body);
+  const result = passwordAccess.checkPassword(form.get('password'));
   if (result === 'limited') {
     response.setHeader('Retry-After', '60');
     return renderLogin(request, response, 429, '登录尝试过多，请稍后重试。');
@@ -240,7 +242,7 @@ async function login(request, response, search, secure) {
   response.writeHead(303, {
     ...headers,
     Location: '/' + search,
-    'Set-Cookie': passwordAccess.sessionCookie(secure),
+    'Set-Cookie': passwordAccess.sessionCookie(secure, form.get('remember') === 'on', request.headers.cookie),
   });
   response.end();
 }
@@ -367,6 +369,19 @@ const server = createServer(async (request, response) => {
     const secure = host === publicAddress?.host;
     if (secure && !passwordAccess) return fail(response, 503, '请配置 VOICE_PASSWORD 并重启服务。');
     const { pathname, search } = new URL(request.url, 'http://127.0.0.1');
+    if (passwordAccess && pathname === '/logout') {
+      if (request.method !== 'POST') {
+        response.setHeader('Allow', 'POST');
+        return fail(response, 405, '请使用 POST 退出登录。');
+      }
+      if (!request.headers.origin || !matchesLocalOrigin(request)) return fail(response, 403, '请从本站退出。');
+      response.writeHead(303, {
+        ...headers,
+        Location: '/',
+        'Set-Cookie': passwordAccess.logout(request.headers.cookie, secure),
+      });
+      return response.end();
+    }
     if (passwordAccess && pathname === '/') {
       if (request.method === 'POST') return await login(request, response, search, secure);
       if (['GET', 'HEAD'].includes(request.method) && !passwordAccess.hasSession(request.headers.cookie)) {
@@ -399,6 +414,12 @@ const server = createServer(async (request, response) => {
     const file = files.get(pathname);
     if (file && ['GET', 'HEAD'].includes(request.method)) {
       const [filename, contentType] = file;
+      if (filename === 'index.html') {
+        const html = await readFile(new URL('./public/index.html', import.meta.url), 'utf8');
+        response.writeHead(200, { ...headers, 'Content-Type': contentType, 'Referrer-Policy': 'same-origin' });
+        if (request.method === 'HEAD') return response.end();
+        return response.end(passwordAccess ? html.replace('id="logout" hidden', 'id="logout"') : html);
+      }
       const bytes = await readFile(new URL('./public/' + filename, import.meta.url));
       response.writeHead(200, { ...headers, 'Content-Type': contentType });
       return response.end(request.method === 'HEAD' ? undefined : bytes);

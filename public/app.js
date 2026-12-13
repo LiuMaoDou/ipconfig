@@ -17,6 +17,13 @@ const query = new URLSearchParams(window.location.search);
 const incoming = query.get('text');
 const enginePreference = 'voice-engine';
 
+// Revalidate the session when navigating back to a cached reader after logout.
+if (!$('logout').hidden) {
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) window.location.reload();
+  });
+}
+
 let run;
 let configuration = {};
 let checkingConfiguration = true;

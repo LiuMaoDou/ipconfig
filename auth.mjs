@@ -1,7 +1,9 @@
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 
 const cookieName = 'voice_session';
-const sessionSeconds = 90 * 24 * 60 * 60;
+const sessionSeconds = 12 * 60 * 60;
+const rememberedSeconds = 90 * 24 * 60 * 60;
 const maxFailures = 10;
 const attemptWindowMs = 60_000;
 
@@ -9,9 +11,15 @@ function hash(value) {
   return createHash('sha256').update(value).digest();
 }
 
-export function createPasswordAccess(password) {
+export function createPasswordAccess(password, databasePath = '.voice-sessions.sqlite') {
   const passwordHash = hash(password);
-  const signingKey = scryptSync(password, 'voice-session-v1', 32);
+  const sessionKey = scryptSync(password, 'voice-session-v2', 32);
+  const db = new DatabaseSync(databasePath);
+  db.exec('CREATE TABLE IF NOT EXISTS sessions (id BLOB PRIMARY KEY, expires INTEGER NOT NULL)');
+  const find = db.prepare('SELECT 1 FROM sessions WHERE id = ? AND expires > ?');
+  const insert = db.prepare('INSERT INTO sessions VALUES (?, ?)');
+  const remove = db.prepare('DELETE FROM sessions WHERE id = ?');
+  const purge = db.prepare('DELETE FROM sessions WHERE expires <= ?');
   let failures = 0;
   let attemptWindowEnd = 0;
 
@@ -23,33 +31,49 @@ export function createPasswordAccess(password) {
       failures = 0;
     }
     if (failures >= maxFailures) return 'limited';
-    if (timingSafeEqual(hash(attempt), passwordHash)) return 'valid';
+    if (timingSafeEqual(hash(attempt), passwordHash)) {
+      failures = 0;
+      return 'valid';
+    }
     failures++;
     return 'invalid';
   }
 
-  function signature(value) {
-    return createHmac('sha256', signingKey).update(value).digest('base64url');
+  // Store only a password-bound digest. The browser holds the random token.
+  function sessionId(token) {
+    return createHmac('sha256', sessionKey).update(token).digest();
   }
 
-  function hasSession(cookieHeader = '') {
-    for (const cookie of cookieHeader.split(';')) {
-      const entry = cookie.trim();
-      if (!entry.startsWith(cookieName + '=')) continue;
-      const token = entry.slice(cookieName.length + 1);
-      const match = /^(\d{10}\.[\w-]{22})\.([\w-]{43})$/.exec(token);
-      if (!match || Number(match[1].split('.')[0]) <= Date.now() / 1000) continue;
-      if (timingSafeEqual(Buffer.from(match[2]), Buffer.from(signature(match[1])))) return true;
-    }
-    return false;
+  function readSession(cookieHeader = '') {
+    const match = /(?:^|;\s*)voice_session=([\w-]{43})(?:;|$)/.exec(cookieHeader);
+    return match ? sessionId(match[1]) : null;
   }
 
-  function sessionCookie(secure) {
-    const expires = Math.floor(Date.now() / 1000) + sessionSeconds;
-    const value = expires + '.' + randomBytes(16).toString('base64url');
-    return cookieName + '=' + value + '.' + signature(value)
-      + '; Path=/; Max-Age=' + sessionSeconds + '; HttpOnly; SameSite=Lax'
-      + (secure ? '; Secure' : '');
+  function hasSession(cookieHeader) {
+    const id = readSession(cookieHeader);
+    return Boolean(id && find.get(id, Date.now()));
+  }
+
+  function cookie(value, secure, maxAge) {
+    return cookieName + '=' + value + '; Path=/; HttpOnly; SameSite=Lax'
+      + (secure ? '; Secure' : '')
+      + (maxAge === undefined ? '' : '; Max-Age=' + maxAge);
+  }
+
+  function sessionCookie(secure, remember, previous) {
+    const token = randomBytes(32).toString('base64url');
+    const lifetime = remember ? rememberedSeconds : sessionSeconds;
+    purge.run(Date.now());
+    insert.run(sessionId(token), Date.now() + lifetime * 1000);
+    const oldId = readSession(previous);
+    if (oldId) remove.run(oldId);
+    return cookie(token, secure, remember ? lifetime : undefined);
+  }
+
+  function logout(cookieHeader, secure) {
+    const id = readSession(cookieHeader);
+    if (id) remove.run(id);
+    return cookie('', secure, 0);
   }
 
   function checkApiCredentials(authorization = '') {
@@ -60,5 +84,5 @@ export function createPasswordAccess(password) {
     return checkPassword(credentials.slice('voice:'.length));
   }
 
-  return { checkPassword, hasSession, sessionCookie, checkApiCredentials };
+  return { checkPassword, hasSession, sessionCookie, logout, checkApiCredentials };
 }

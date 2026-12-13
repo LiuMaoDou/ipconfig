@@ -102,10 +102,17 @@ main.shell { flex: 1 0 auto; display: flex; flex-direction: column; gap: clamp(2
 
 .studio { background: var(--surface); border: 1px solid var(--line); border-radius: 19px; box-shadow: 0 11px 28px var(--shadow); }
 .login-shell { justify-content: center; align-items: center; }
-.login-card { display: grid; width: min(100%, 370px); gap: 12px; padding: 26px; }
-.login-card .brand { margin: 0 0 10px; }
+.login-card { display: grid; width: min(100%, 396px); gap: 12px; padding: clamp(22px, 6vw, 34px); }
+#logout { margin-left: auto; margin-right: 12px; }
+#logout .secondary { min-height: 40px; background: var(--surface); }
+#logout .secondary:hover { background: var(--soft); }
+.login-card .brand { margin: 0 auto 18px; font-size: 22px; }
 .login-card label, .login-error { font-size: 14px; }
-.login-card input { width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--paper-line); border-radius: 8px; background: var(--paper); color: var(--ink); }
+.password-field { position: relative; }
+.password-field input { width: 100%; min-height: 48px; padding: 8px 84px 8px 12px; border: 1px solid var(--paper-line); border-radius: 8px; background: var(--paper); color: var(--ink); }
+#toggle-password { position: absolute; top: 4px; right: 3px; height: 40px; font-size: 13px; padding: 0 10px; border: none; color: var(--accent); background: transparent; }
+.remember { display: flex; gap: 8px; align-items: center; color: var(--muted); cursor: pointer; margin: 5px 0 10px; }
+.remember input { accent-color: var(--dark-green); margin: 0; width: 16px; height: 16px; }
 .login-error { margin: 0; color: var(--error); }
 .editor { min-width: 0; padding: 27px 29px 21px; }
 .paper { display: flex; flex-direction: column; border: 1px solid var(--paper-line); border-radius: 11px; background: var(--paper); }
