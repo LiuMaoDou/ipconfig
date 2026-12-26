@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
@@ -79,6 +80,19 @@ const supportedOpenaiVoices = tunnelAddress || miniTts
   : legacyOpenaiVoices;
 const openaiDefaultVoice = (tunnelAddress ? '' : process.env.OPENAI_TTS_VOICE?.trim()) || supportedOpenaiVoices[0];
 
+// Changing models or an aliased voice should invalidate only affected recordings.
+function speechProfile(...settings) {
+  return createHash('sha256').update(JSON.stringify(settings)).digest('hex');
+}
+
+const elevenlabsModel = 'eleven_v4';
+const speechProfiles = {
+  openai: speechProfile(openaiModel, openaiTunnelUrl || openaiEndpoint),
+  george: speechProfile(elevenlabsModel, george),
+  default: speechProfile(elevenlabsModel, elevenlabsCustomVoice || george),
+  mandarin: speechProfile(elevenlabsModel, elevenlabsMandarinVoice),
+};
+
 const providers = new Map([
   ['openai', {
     name: 'OpenAI',
@@ -127,7 +141,7 @@ const providers = new Map([
       const selectedVoice = voice === 'default' ? elevenlabsCustomVoice || george : george;
       const voiceId = useMandarinVoice ? elevenlabsMandarinVoice : selectedVoice;
       if (!voiceId) return { configurationError: '请配置 ELEVENLABS_MANDARIN_VOICE_ID 并重启服务。' };
-      const payload = { model_id: 'eleven_v4', text };
+      const payload = { model_id: elevenlabsModel, text };
       if (useMandarinVoice) {
         payload.voice_settings = { stability: 0.68, similarity_boost: 0.8, clone_strength: 0.5 };
       }
@@ -146,6 +160,7 @@ const files = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/speech-cache.js', ['speech-cache.js', 'text/javascript; charset=utf-8']],
   ['/login.js', ['login.js', 'text/javascript; charset=utf-8']],
   ['/theme.js', ['theme.js', 'text/javascript; charset=utf-8']],
   ['/favicon.ico', ['favicon.ico', 'image/x-icon']],
@@ -399,6 +414,7 @@ const server = createServer(async (request, response) => {
     }
     if (pathname === '/api/config' && request.method === 'GET') {
       return json(response, 200, {
+        speechProfiles,
         openaiAvailable: providers.get('openai').available,
         openaiVoices: Array.from(providers.get('openai').voices),
         elevenlabsAvailable: Boolean(elevenlabsKey),

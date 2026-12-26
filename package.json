@@ -12,5 +12,8 @@
   },
   "dependencies": {
     "undici": "^7.30.2"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.57.0"
   }
 }

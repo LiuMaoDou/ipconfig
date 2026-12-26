@@ -1,3 +1,5 @@
+import { clearSpeech, readSpeech, saveSpeech, speechKey } from './speech-cache.js';
+
 const $ = (id) => document.getElementById(id);
 const form = $('reader');
 const text = $('text');
@@ -11,14 +13,40 @@ const download = $('download');
 const synth = window.speechSynthesis;
 const browserLanguages = [['auto', '自动识别'], ['zh-CN', '普通话'], ['en-US', '英语']];
 const openaiVoices = [['marin', 'Marin'], ['cedar', 'Cedar'], ['coral', 'Coral'], ['nova', 'Nova']];
-const busy = new Set(['loading', 'starting', 'playing', 'paused']);
+const busy = new Set(['checking', 'loading', 'starting', 'playing', 'paused']);
 const cloudEngines = { openai: 'OpenAI', elevenlabs: 'ElevenLabs' };
 const query = new URLSearchParams(window.location.search);
 const incoming = query.get('text');
 const enginePreference = 'voice-engine';
+const draftKey = 'voice-reload';
+let loggingOut = false;
+
+function readDraft() {
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(draftKey));
+    sessionStorage.removeItem(draftKey);
+    if (performance.getEntriesByType('navigation')[0]?.type === 'reload'
+        && draft?.url === location.href && typeof draft.text === 'string') return draft;
+  } catch {
+    // Storage can be disabled in private browsing.
+  }
+}
+
+const draft = readDraft();
 
 // Revalidate the session when navigating back to a cached reader after logout.
 if (!$('logout').hidden) {
+  $('cache-note').textContent += '退出登录时清除。';
+  $('logout').addEventListener('submit', async event => {
+    event.preventDefault();
+    loggingOut = true;
+    reset();
+    // A storage failure must not prevent sign-out.
+    try {
+      await Promise.race([clearSpeech(), new Promise(resolve => setTimeout(resolve, 1000))]);
+    } catch {}
+    $('logout').submit();
+  });
   window.addEventListener('pageshow', event => {
     if (event.persisted) window.location.reload();
   });
@@ -38,14 +66,16 @@ function setStatus(state, title, detail = '') {
   statusDetail.textContent = detail;
   statusDetail.hidden = !detail;
   $('play-label').textContent = ({
-    loading: '生成中…', starting: '正在启动…', playing: '暂停', paused: '继续朗读',
+    checking: '读取中…', loading: '生成中…', starting: '正在启动…', playing: '暂停', paused: '继续朗读',
     ready: '播放音频', done: '再次朗读',
   })[state] || '开始朗读';
-  play.disabled = !text.value.trim() || state === 'loading' || state === 'starting';
+  play.disabled = !text.value.trim() || ['checking', 'loading', 'starting'].includes(state);
   stop.hidden = !busy.has(state);
 }
 
 function formatMode() {
+  if (run?.cached) return 'AI 生成语音 · 本地重播，不消耗额度';
+  if (run?.storageFailed) return 'AI 生成语音 · 未能缓存，请下载 MP3';
   if (usesMandarinVoice()) return 'ElevenLabs · 标准普通话 · AI 生成';
   return engine.value === 'browser' ? '' : 'AI 生成语音 · 可下载 MP3';
 }
@@ -116,9 +146,9 @@ function refreshNote() {
   if (engine.value === 'elevenlabs') {
     note.textContent = usesMandarinVoice() && !configuration.elevenlabsMandarinAvailable
       ? '请在服务端配置标准普通话音色。'
-      : '文字将发送给 ElevenLabs 生成语音。';
+      : '本机无匹配缓存时，文字将发送给 ElevenLabs 生成语音。';
   } else if (engine.value !== 'browser') {
-    note.textContent = '这段文字将发送给 ' + cloudEngines[engine.value] + ' 生成语音。';
+    note.textContent = '本机无匹配缓存时，文字将发送给 ' + cloudEngines[engine.value] + ' 生成语音。';
   } else if (checkingConfiguration) {
     note.textContent = '正在检查云端引擎配置…';
   } else {
@@ -239,34 +269,63 @@ async function playAudio(current) {
   if (audio.ended) audio.currentTime = 0;
   try {
     await audio.play();
-    if (run === current) setStatus('playing', '正在朗读', formatMode());
+    if (run === current && !audio.paused) setStatus('playing', '正在朗读', formatMode());
   } catch (error) {
-    if (run !== current) return;
+    if (run !== current || (error.name === 'AbortError' && current.state === 'done')) return;
     if (error.name === 'NotAllowedError') {
       setStatus('ready', '音频已生成', '点击播放按钮收听。AI 生成语音。');
       return;
     }
-    setStatus('error', '音频播放失败', '可下载 MP3 后播放，或重试。');
+    setStatus('error', '音频播放失败', '请下载 MP3 后播放，或在引擎设置中清除缓存后重试。');
   }
 }
 
+async function generateSpeech(request, signal) {
+  const response = await fetch('/api/speech', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+    signal,
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    throw new Error(error?.error || '请求失败，请稍后重试。');
+  }
+  const blob = await response.blob();
+  if (!blob.size || !blob.type.startsWith('audio/')) throw new Error('未收到有效的音频。');
+  return blob;
+}
+
 async function startCloudSpeech(current, input) {
-  const controller = new AbortController();
-  current.controller = controller;
-  setStatus('loading', '正在生成语音', formatMode());
+  const request = { engine: current.engine, text: input, voice: voice.value, speed: Number(speed.value) };
+  const profile = current.engine === 'openai' ? 'openai' : usesMandarinVoice() ? 'mandarin' : voice.value;
+  current.controller = new AbortController();
+  setStatus('checking', '正在检查本地缓存');
   try {
-    const response = await fetch('/api/speech', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ engine: current.engine, text: input, voice: voice.value, speed: Number(speed.value) }),
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => null);
-      throw new Error(error?.error || '请求失败，请稍后重试。');
+    let key, blob;
+    try {
+      key = await speechKey(request, configuration.speechProfiles?.[profile]);
+      blob = await readSpeech(key);
+    } catch {
+      current.storageFailed = true;
     }
-    const blob = await response.blob();
     if (run !== current) return;
+    if (blob) {
+      current.cached = true;
+    } else {
+      setStatus('loading', '正在生成语音', formatMode());
+      blob = await generateSpeech(request, current.controller.signal);
+      if (run !== current) return;
+      if (key) {
+        try {
+          await saveSpeech(key, blob);
+          current.storageFailed = false;
+        } catch {
+          current.storageFailed = true;
+        }
+        if (run !== current) return;
+      }
+    }
     current.url = URL.createObjectURL(blob);
     audio.src = current.url;
     download.href = current.url;
@@ -287,6 +346,7 @@ form.addEventListener('submit', (event) => {
     else audio.pause();
     setStatus('paused', '已暂停', formatMode());
   } else if (run?.url) {
+    if (run.state === 'done') run.cached = true;
     void playAudio(run);
   } else if (run?.state === 'paused') {
     synth.resume();
@@ -305,7 +365,23 @@ form.addEventListener('submit', (event) => {
 audio.addEventListener('ended', () => {
   if (run?.url) setStatus('done', '朗读完成', formatMode());
 });
-stop.addEventListener('click', () => reset('已停止'));
+stop.addEventListener('click', () => {
+  if (!run?.url) return reset('已停止');
+  audio.pause();
+  audio.currentTime = 0;
+  setStatus('done', '已停止', formatMode());
+});
+
+$('clear-cache').addEventListener('click', async () => {
+  if (!confirm('清除本机所有语音缓存？下次云端朗读将重新生成并消耗额度。')) return;
+  if (run && run.engine !== 'browser') reset();
+  try {
+    await clearSpeech();
+    $('cache-note').textContent = '语音缓存已清除。新生成的语音将继续保存在本机。';
+  } catch {
+    $('cache-note').textContent = '无法清除缓存，请在浏览器设置中清除此站点的数据。';
+  }
+});
 text.addEventListener('input', () => {
   textRevision++;
   updateText();
@@ -338,13 +414,22 @@ document.addEventListener('keydown', (event) => {
     if (!event.repeat && !play.disabled) form.requestSubmit();
   }
 });
-window.addEventListener('pagehide', () => reset());
+window.addEventListener('pagehide', () => {
+  reset();
+  try {
+    if (!loggingOut) sessionStorage.setItem(draftKey, JSON.stringify({
+      url: location.href, text: text.value, engine: engine.value, voice: voice.value, speed: speed.value,
+    }));
+  } catch {
+    // Audio lookup still works when the user enters the same text again.
+  }
+});
 
-if (incoming !== null) text.value = limitText(incoming);
+if (draft || incoming !== null) text.value = limitText(draft?.text ?? incoming);
 updateEngine();
 updateText();
 
-if (incoming === null) {
+if (!draft && incoming === null) {
   if (document.hasFocus()) {
     void pasteClipboard(true);
   } else {
@@ -362,7 +447,7 @@ try {
   for (const name of Object.keys(cloudEngines)) {
     $(name + '-option').disabled = !configuration[name + 'Available'];
   }
-  let preferredEngine = query.get('engine');
+  let preferredEngine = draft?.engine ?? query.get('engine');
   if (preferredEngine === null) {
     try {
       preferredEngine = localStorage.getItem(enginePreference);
@@ -376,5 +461,10 @@ try {
     updateEngine();
   } else {
     refreshNote();
+  }
+  if (!run && draft?.engine === engine.value) {
+    if (Array.from(voice.options).some(option => option.value === draft.voice)) voice.value = draft.voice;
+    speed.value = draft.speed;
+    updateSpeed();
   }
 }
