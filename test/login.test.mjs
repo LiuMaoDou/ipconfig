@@ -111,3 +111,23 @@ test('local access without a password hides logout', async t => {
   const page = await fetch(origin);
   assert.match(await page.text(), /id="logout" hidden/);
 });
+
+test('cache profiles change only for the affected models and voice aliases', async t => {
+  async function profiles(options) {
+    const origin = await start(t, { VOICE_PASSWORD: '', ...options });
+    const config = await (await fetch(origin + '/api/config')).json();
+    assert.doesNotMatch(JSON.stringify(config), /private-/);
+    return config.speechProfiles;
+  }
+  const initial = await profiles({});
+  const changed = await profiles({
+    OPENAI_TTS_MODEL: 'private-model',
+    ELEVENLABS_MANDARIN_VOICE_ID: 'private-mandarin',
+    ELEVENLABS_VOICE_ID: 'private-voice',
+  });
+  assert.notEqual(changed.openai, initial.openai);
+  assert.notEqual(changed.mandarin, initial.mandarin);
+  assert.notEqual(changed.default, initial.default);
+  assert.equal(changed.george, initial.george);
+  assert.deepEqual(await profiles({ OPENAI_API_KEY: 'private-key' }), initial);
+});

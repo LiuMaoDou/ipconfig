@@ -135,6 +135,8 @@ select { width: 100%; min-height: 41px; border: 1px solid var(--control-line); b
 .speed-heading output { font-size: 13px; color: var(--accent); font-variant-numeric: tabular-nums; font-weight: 650; }
 input[type="range"] { display: block; width: 100%; margin: 0; accent-color: var(--accent); height: 41px; cursor: pointer; }
 .engine-note { grid-column: 1 / -1; color: var(--muted); margin: 0; font-size: 12px; line-height: 1.55; }
+.cache-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+#clear-cache { min-height: 36px; padding: 6px 10px; font-size: 12px; }
 .transport { border-top: 1px solid var(--line); padding: 15px 29px; display: flex; align-items: center; justify-content: space-between; gap: 15px; }
 .transport-status, .transport-actions, .play-actions { display: flex; align-items: center; gap: 11px; }
 .transport-status { min-width: 0; }
